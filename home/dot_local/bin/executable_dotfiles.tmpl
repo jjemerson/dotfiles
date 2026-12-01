@@ -10,6 +10,8 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 OS={{ .chezmoi.os | quote }}
 PIXI_HOME="${PIXI_HOME:-$HOME/.pixi}"
 PIXI="$PIXI_HOME/bin/pixi"
+RECORD="$STATE/installed"   # what this setup added or changed, for `dotfiles uninstall`
+BACKUP="$STATE/backup"      # originals of files it replaced
 export PATH="$HOME/.local/bin:$PIXI_HOME/bin:$PATH"
 
 TOOLS=({{ range $name, $spec := .tools }} {{ printf "%s=%s" $name $spec | quote }}{{ end }} )
@@ -62,6 +64,22 @@ download() {  # download <url> <file>
 }
 
 checksum() { cksum < "$1" | awk '{print $1 "-" $2}'; }
+
+# Install record: one "<kind> <value>" per line, written as things are added.
+#   path <p>        didn't exist before; removed on uninstall
+#   file <p>        existed before; original kept in $BACKUP
+#   new <p>         config file this setup created
+#   pixi-tool, env, brew, cask <name>   installed by this setup
+#   conda <prefix>  Miniforge installed (and conda init run) by this setup
+#   iterm2-default <guid|none>          iTerm2's default profile before we changed it
+record() {
+  mkdir -p "$STATE"
+  grep -qxF "$1 $2" "$RECORD" 2>/dev/null || printf '%s %s\n' "$1" "$2" >> "$RECORD"
+}
+has_record() {  # has_record <kind|*> <value>
+  [ -f "$RECORD" ] && awk -v k="$1" -v v="$2" '
+    { kind = $1; sub(/^[^ ]+ /, "") } (k == "*" || kind == k) && $0 == v { f = 1; exit } END { exit !f }' "$RECORD"
+}
 
 conda_subdir() {
   case "$OS-$(uname -m)" in
@@ -118,6 +136,7 @@ sync_tools() {
       ok "$name"
     else
       arg="$name"; [ "$spec" != "*" ] && arg="$name=$spec"
+      [ -d "$PIXI_HOME/envs/$name" ] || record pixi-tool "$name"
       if "$PIXI" global install "$arg" >/dev/null 2>&1 || "$PIXI" global install "$arg"; then
         ok "$name installed ($spec)"
       else
@@ -149,13 +168,13 @@ sync_brew() {
   local f c
   for f in "${BREW_FORMULAS[@]}"; do
     if brew list --formula "$f" >/dev/null 2>&1; then ok "$f"
-    else brew install "$f" && ok "$f installed"; fi
+    else brew install "$f" && record brew "$f" && ok "$f installed"; fi
   done
   for c in "${BREW_CASKS[@]}"; do
     [ "$NERD_FONT" = true ] || case "$c" in font-*) continue ;; esac
     if brew list --cask "$c" >/dev/null 2>&1; then ok "$c"
     elif [ "$c" = iterm2 ] && [ -d /Applications/iTerm.app ]; then ok "iTerm2 (installed outside Homebrew)"
-    else brew install --cask "$c" && ok "$c installed"; fi
+    else brew install --cask "$c" && record cask "$c" && ok "$c installed"; fi
   done
   # Login shell: needs admin rights, so only explain how.
   local bbash; bbash="$(brew --prefix)/bin/bash"
@@ -169,6 +188,7 @@ sync_iterm2() {
   [ "$OS" = darwin ] && [ "$ITERM2_PROFILE" = true ] || return 0
   log "iTerm2 profile"
   local dir="$HOME/Library/Application Support/iTerm2/DynamicProfiles"
+  [ -e "$dir/dotfiles.json" ] || record path "$dir/dotfiles.json"
   mkdir -p "$dir"
   color() {  # color <hex>: iTerm2 color dictionary
     local h="${1#\#}"
@@ -212,6 +232,9 @@ sync_iterm2() {
 JSON
   ok "\"Dotfiles\" profile written (iTerm2 > Settings > Profiles)"
   if [ "$ITERM2_PROFILE_DEFAULT" = true ]; then
+    if ! grep -q '^iterm2-default ' "$RECORD" 2>/dev/null; then
+      record iterm2-default "$(defaults read com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null || echo none)"
+    fi
     defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$ITERM2_GUID"
     ok "set as default profile (takes effect when iTerm2 restarts)"
   fi
@@ -228,6 +251,7 @@ sync_conda() {
   download "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$os-$arch.sh" "$installer" || { rm -rf "$tmp"; return 1; }
   bash "$installer" -b -p "$CONDA_DIR" >/dev/null || { err "Miniforge installer failed"; rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
+  record path "$CONDA_DIR"; record conda "$CONDA_DIR"
   # These add conda's own block to your bash startup file (outside the dotfiles block).
   "$CONDA_DIR/bin/conda" init bash >/dev/null
   [ -x "$CONDA_DIR/bin/mamba" ] && "$CONDA_DIR/bin/mamba" shell init -s bash -r "$CONDA_DIR" >/dev/null 2>&1
@@ -248,7 +272,7 @@ sync_envs() {  # create missing environments; update ones whose file changed
     if [ ! -d "$CONDA_DIR/envs/$name" ]; then
       sub=""; [ "$(conda_subdir)" = osx-arm64 ] && sub="$(env_override "$name" osx_arm64_subdir)"
       if env_create "$name" "$f" "$sub"; then
-        echo "$sum" > "$STATE/envs/$name"; ok "$name created"
+        echo "$sum" > "$STATE/envs/$name"; record env "$name"; ok "$name created"
       else err "$name could not be created"; rc=1; fi
     elif [ "$sum" != "$old" ]; then
       if "$CB" env update -y -n "$name" -f "$f" >"$STATE/conda.log" 2>&1; then echo "$sum" > "$STATE/envs/$name"; ok "$name updated to match its file"
@@ -293,6 +317,7 @@ sync_font() {
   local tmp; tmp="$(mktemp -d)"
   if download "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz" "$tmp/f.tar.xz" \
      && tar -xJf "$tmp/f.tar.xz" -C "$tmp"; then
+    record path "$dir"
     mkdir -p "$dir" && mv "$tmp"/*NerdFontMono-*.ttf "$dir"/
     have fc-cache && fc-cache -f "$dir" >/dev/null 2>&1
     ok "JetBrainsMono Nerd Font Mono installed (select it in your terminal's settings)"
@@ -330,10 +355,13 @@ cmd_update() {
   log "Dotfiles repo and configs"
   if ! have chezmoi; then
     warn "chezmoi not found; run install.sh"
-  elif git -C "$REPO" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
-    chezmoi update --no-tty || warn "pulling the repo failed (conflicting local changes in $REPO?)"
   else
-    warn "repo has no remote branch to pull from yet; applying the local copy"
+    if git -C "$REPO" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
+      git -C "$REPO" pull -q --ff-only || warn "pulling the repo failed (conflicting local changes in $REPO?)"
+    else
+      warn "repo has no remote branch to pull from yet; applying the local copy"
+    fi
+    cmd_prepare
     chezmoi apply --no-tty
   fi
   sync_tools
@@ -410,6 +438,117 @@ cmd_check() {
   return $problems
 }
 
+cmd_prepare() {  # before chezmoi writes: keep the original of every file it will replace
+  have chezmoi || return 0
+  local t list
+  list="$(cd "$HOME" && chezmoi managed --include=files,symlinks --path-style=absolute 2>/dev/null)" || return 0
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    has_record "*" "$t" && continue
+    if [ -e "$t" ] || [ -L "$t" ]; then
+      mkdir -p "$(dirname "$BACKUP/${t#$HOME/}")"
+      cp -pP "$t" "$BACKUP/${t#$HOME/}" && record file "$t"
+    else
+      record new "$t"
+    fi
+  done <<< "$list"
+}
+
+# ---------------------------------------------------------------------------
+# uninstall: undo exactly what the install record lists
+
+tilde() { case "$1" in "$HOME"/*) echo "~/${1#$HOME/}" ;; *) echo "$1" ;; esac; }
+nonblank() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null; }
+
+strip_blocks() {  # strip_blocks <file> "<names>": print the file without those marked blocks
+  awk -v names=" $2 " '
+    !skip && /^# >>> [a-z]+ (initialize )?>>>/ && index(names, " " $3 " ") { skip = 1; name = $3; next }
+    skip && /^# <<< / && $3 == name { skip = 0; after = 1; next }
+    after && !NF { after = 0; next }
+    { after = 0 }
+    !skip' "$1"
+}
+
+prune_dirs() {  # remove parent directories left empty, up to (not including) $HOME
+  local d; d="$(dirname "$1")"
+  while [ "$d" != "$HOME" ] && [ "${d#$HOME/}" != "$d" ] && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
+}
+
+undo() {  # undo plan|run
+  local mode="$1" kind val b tmp blocks="dotfiles" conda_gone=false pixi_gone=false
+  grep -q '^conda ' "$RECORD" && { conda_gone=true; blocks="dotfiles conda mamba"; }
+  has_record path "$PIXI_HOME" && pixi_gone=true
+  step() { if [ "$mode" = plan ]; then echo "  - $1"; return 1; fi; }
+
+  while read -r kind val; do case "$kind" in
+    brew) [ "$OS" = darwin ] && have brew && step "Uninstall Homebrew package $val" &&
+            { brew uninstall "$val" >/dev/null 2>&1 && ok "uninstalled $val" || warn "could not uninstall $val (other packages use it?)"; } ;;
+    cask) [ "$OS" = darwin ] && have brew && step "Uninstall Homebrew app $val" &&
+            { brew uninstall --cask "$val" >/dev/null 2>&1 && ok "uninstalled $val" || warn "could not uninstall $val"; } ;;
+    iterm2-default)
+          step "Reset iTerm2's default profile" && {
+            if [ "$val" = none ]; then defaults delete com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null
+            else defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$val"; fi; ok "iTerm2 default profile reset"; } ;;
+    env)  $conda_gone && continue
+          [ -d "$CONDA_DIR/envs/$val" ] && step "Remove conda environment $val" &&
+            { "$CONDA_DIR/bin/conda" env remove -y -q -n "$val" >/dev/null 2>&1 && ok "removed environment $val"; } ;;
+    pixi-tool) $pixi_gone && continue
+          [ -d "$PIXI_HOME/envs/$val" ] && step "Uninstall $val (pixi)" &&
+            { "$PIXI" global uninstall "$val" >/dev/null 2>&1 && ok "uninstalled $val"; } ;;
+  esac; done < "$RECORD"
+
+  while read -r kind val; do case "$kind" in
+    file) b="$BACKUP/${val#$HOME/}"
+          if grep -q '^# >>> dotfiles >>>' "$val" 2>/dev/null; then
+            step "Remove the dotfiles block from $(tilde "$val")" && {
+              tmp="$(mktemp)"; strip_blocks "$val" "$blocks" > "$tmp"
+              # Nothing else changed: put back the exact original. Otherwise keep your later edits.
+              if [ "$(nonblank "$tmp")" = "$(nonblank "$b")" ]; then cp -p "$b" "$val"; else cat "$tmp" > "$val"; fi
+              rm -f "$tmp"; ok "cleaned $(tilde "$val")"; }
+          else
+            step "Restore your original $(tilde "$val")" && { rm -f "$val"; cp -pP "$b" "$val" && ok "restored $(tilde "$val")"; }
+          fi ;;
+    new)  { [ -e "$val" ] || [ -L "$val" ]; } || continue
+          if grep -q '^# >>> dotfiles >>>' "$val" 2>/dev/null; then
+            step "Remove the dotfiles block from $(tilde "$val") (and the file, if nothing else is in it)" && {
+              tmp="$(mktemp)"; strip_blocks "$val" "$blocks" > "$tmp"
+              if [ -z "$(nonblank "$tmp")" ]; then rm -f "$val"; prune_dirs "$val"; else cat "$tmp" > "$val"; fi
+              rm -f "$tmp"; ok "cleaned $(tilde "$val")"; }
+          else
+            step "Delete $(tilde "$val")" && { rm -f "$val"; prune_dirs "$val"; }
+          fi ;;
+  esac; done < "$RECORD"
+
+  while read -r kind val; do case "$kind" in
+    path) [ -e "$val" ] || continue
+          step "Delete $(tilde "$val")" && { rm -rf "$val"; prune_dirs "$val"; ok "deleted $(tilde "$val")"; } ;;
+  esac; done < "$RECORD"
+
+  step "Delete the install record and backups ($(tilde "$STATE"))" && { rm -rf "$STATE"; prune_dirs "$STATE"; }
+  return 0
+}
+
+cmd_uninstall() {
+  local yes=false a
+  for a in "$@"; do case "$a" in -y|--yes) yes=true ;; *) err "unknown option $a"; return 2 ;; esac; done
+  [ -f "$RECORD" ] || { err "no install record at $(tilde "$RECORD"); nothing to undo"; return 1; }
+  # This command deletes its own file, so run from a temporary copy.
+  if [ -z "${DOTFILES_UNINSTALL_COPY:-}" ]; then
+    local copy; copy="$(mktemp)"; cp "${BASH_SOURCE[0]}" "$copy"
+    DOTFILES_UNINSTALL_COPY="$copy" exec bash "$copy" uninstall "$@"
+  fi
+  trap 'rm -f "$DOTFILES_UNINSTALL_COPY"' EXIT
+  log "Uninstall: this puts back what the dotfiles setup changed"
+  undo plan
+  echo "  Kept: the repo ($(tilde "$REPO")), your ~/.config/shell/local.sh and ~/.config/dotfiles/local.yaml."
+  if ! $yes; then
+    printf 'Proceed? [y/N] '; read -r a </dev/tty || a=
+    case "$a" in y|Y|yes) ;; *) echo "Nothing changed."; return 1 ;; esac
+  fi
+  undo run
+  log "Done. Open a new terminal (or run: exec bash -l)."
+}
+
 usage() {
   cat <<EOF
 Usage: dotfiles <command>
@@ -421,6 +560,8 @@ Usage: dotfiles <command>
   sync [step]       Bring one part in line with settings (normally run by chezmoi):
                     tools | brew | iterm2 | conda | envs | font | bat | nvim | all
   edit              Open the repo's settings file in \$EDITOR.
+  uninstall [--yes] Put back everything the setup changed: restore replaced files,
+                    delete what it added. Lists the changes and asks first.
 
 Repo: $REPO
 EOF
@@ -434,6 +575,8 @@ case "${1:-help}" in
       tools|brew|iterm2|conda|envs|font|bat|nvim|all) "sync_${2:-all}" ;;
       *) usage; exit 2 ;;
     esac ;;
+  prepare) cmd_prepare ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
   edit) "${EDITOR:-vi}" "$REPO/home/.chezmoidata/settings.yaml" ;;
   help|-h|--help) usage ;;
   *) usage; exit 2 ;;

@@ -23,6 +23,8 @@ Why the repo is built the way it is. The README covers usage.
 | Shell settings split into `env.sh` (POSIX) and `bash.sh` | zsh support later only needs a `zsh.sh`. |
 | All logic in the `dotfiles` command; chezmoi scripts are one-line triggers | `check`, `update` and the automatic runs share one implementation. Triggers re-run only when their settings' hash changes. |
 | Neovim's `lazy-lock.json` lives in the repo, and lazy.nvim bootstraps at its locked commit | `:Lazy update` updates the repo copy, so plugin versions can be committed and match on every machine. |
+| An **install record** (`~/.local/state/dotfiles/installed`) plus backups of replaced files | Uninstall must undo exactly what this setup did and nothing else. Recording at the moment something is added (and which tool folders didn't exist before the first run) means pre-existing Miniforge, Homebrew apps or configs are never removed. |
+| **Trial mode** runs the normal installer with `HOME` pointed at a throwaway folder | No separate code path to maintain; the trial is the real setup. Miniforge, Homebrew and iTerm2 are skipped because they're large or reach outside the folder. |
 | Catppuccin palettes in `.chezmoidata/palettes.yaml` | One flavor setting drives starship, bat, Neovim and the iTerm2 profile. |
 
 ## Considered and not chosen

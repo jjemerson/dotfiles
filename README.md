@@ -9,6 +9,17 @@ My terminal setup for macOS and Linux, rebuildable on any machine with **git, cu
 - **Python/conda:** [Miniforge](https://github.com/conda-forge/miniforge) (conda + mamba), plus any environments you track in `envs/`
 - **macOS:** iTerm2, JetBrainsMono Nerd Font and Homebrew bash, when Homebrew is usable
 
+## Try it first (changes nothing)
+
+```bash
+git clone https://github.com/jjemerson/dotfiles ~/repos/dotfiles
+~/repos/dotfiles/install.sh --try
+```
+
+This builds the setup in a throwaway folder (`~/.cache/dotfiles-try`) and opens a shell there with the prompt, pager, fzf and Neovim exactly as configured. Your own dotfiles aren't touched. Inside the trial, `~` means the trial folder; your files are still reachable by their full paths. Type `exit` to leave, and `rm -rf ~/.cache/dotfiles-try` to remove it.
+
+The trial skips Miniforge (a large download), Homebrew and iTerm2 changes. For the icons to render, your terminal needs a Nerd Font. Use `--dir <folder>` to put the trial elsewhere.
+
 ## Install
 
 ```bash
@@ -36,6 +47,7 @@ No root is needed. Everything installs into your home directory:
 | `dotfiles update --envs` | Also rebuilds tracked conda environments with the newest versions their files allow |
 | `dotfiles check` | Reports what's missing, outdated or not yet applied. Changes nothing |
 | `dotfiles edit` | Opens the settings file |
+| `dotfiles uninstall` | Puts everything back the way it was (see below) |
 | `chezmoi diff` / `chezmoi apply` | Preview / apply config changes after editing the repo |
 
 If you haven't run `dotfiles update` in 30 days, a new shell reminds you. The reminder only reads a local timestamp and never touches the network.
@@ -65,6 +77,21 @@ Put standard conda environment files in [`envs/`](envs/), one per environment, n
 
 Environments that aren't in `envs/` are never touched. See [`envs/README.md`](envs/README.md) for the file format and per-platform options.
 
+## Uninstall
+
+```bash
+dotfiles uninstall          # or: ~/repos/dotfiles/install.sh --uninstall
+```
+
+The installer keeps a record of what it changes. Before replacing a file, it saves the original, and it notes everything it adds. `dotfiles uninstall` lists what it will do, asks, then:
+
+- restores files that existed before (your old `.gitconfig`, for example);
+- removes the dotfiles block from `.bashrc` / `.bash_profile`, keeping any edits you've made since;
+- deletes what the setup added: configs, `~/.pixi` with its tools, Neovim plugins, caches, fonts and the iTerm2 profile;
+- removes Miniforge and the conda environments, and Homebrew packages, **only if this setup installed them**. If you already had Miniforge, only the environments created from `envs/` are removed.
+
+It keeps the repo, your `local.sh` / `local.yaml`, and anything that was there before. Changes you made by hand during the trial (iTerm2 preferences, extra Neovim plugins) aren't tracked. `--yes` skips the question.
+
 ## How the shell is wired
 
 - `~/.bash_profile` and `~/.bashrc` stay **your own files**. chezmoi only maintains one marked `# >>> dotfiles >>>` block in each, so `conda init` and other installers can keep editing them.
@@ -85,7 +112,7 @@ export LESS="-R --no-edit-warn"
 
 ## Testing
 
-`test/run.sh [ubuntu debian fedora arch rocky]` runs the full install in fresh containers as an ordinary user **without sudo**, then checks about 30 things (tools on PATH, pager, prompt, conda, an `envs/` environment, idempotency). It needs docker; on a Mac, `brew install colima docker && colima start`.
+`test/run.sh [ubuntu debian fedora arch rocky]` runs the full install in fresh containers as an ordinary user **without sudo**, then checks about 40 things: trial mode leaves the home folder alone; tools are on PATH; the pager, prompt and conda work; an `envs/` environment is created; re-applying changes nothing; and uninstall restores the home folder to exactly its pre-install state. It needs docker; on a Mac, `brew install colima docker && colima start`.
 
 ## Notes and limits
 
