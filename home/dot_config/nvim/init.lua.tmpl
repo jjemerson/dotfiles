@@ -1,0 +1,113 @@
+-- Managed by chezmoi: edit home/dot_config/nvim/init.lua.tmpl in the dotfiles repo.
+
+-- Plugin versions are pinned in the dotfiles repo; `:Lazy update` updates them there.
+local lockfile = "{{ .chezmoi.workingTree }}/home/dot_config/nvim/lazy-lock.json"
+
+-- Bootstrap lazy.nvim at the version recorded in the lockfile (latest stable if none).
+local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+if not vim.uv.fs_stat(lazypath) then
+  vim.fn.system({ "git", "clone", "--filter=blob:none",
+    "https://github.com/folke/lazy.nvim.git", lazypath })
+  local ok, lock = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(lockfile), "\n"))
+  end)
+  local ref = (ok and lock["lazy.nvim"] and lock["lazy.nvim"].commit) or "stable"
+  vim.fn.system({ "git", "-C", lazypath, "checkout", "-q", ref })
+end
+vim.opt.rtp:prepend(lazypath)
+
+-- Options
+vim.opt.number = true
+vim.opt.relativenumber = true
+
+-- Plugins
+require("lazy").setup({
+
+  -- Colorscheme
+  {
+    "catppuccin/nvim",
+    name = "catppuccin",
+    priority = 1000,
+    config = function()
+      require("catppuccin").setup({ flavour = "{{ .theme.flavor }}" })
+      vim.cmd.colorscheme "catppuccin"
+    end,
+  },
+
+  -- Treesitter
+  {
+    "nvim-treesitter/nvim-treesitter",
+    build = ":TSUpdate",
+    main = "nvim-treesitter",
+    opts = {
+      ensure_installed = {
+        "c", "cpp", "lua", "vim", "bash",
+        "python", "r", "perl", "awk", "json", "yaml",
+      },
+      highlight = { enable = true },
+    },
+  },
+
+  -- Mason (LSP installer)
+  { "williamboman/mason.nvim", opts = {} },
+  {
+    "williamboman/mason-lspconfig.nvim",
+    opts = {
+      ensure_installed = {
+        "bashls",
+        "pyright",
+{{- if lookPath "R" }}
+        "r_language_server",
+{{- end }}
+        "clangd",
+        "perlnavigator",
+        "awk_ls",
+        "jsonls",
+        "yamlls",
+      },
+    },
+  },
+
+  -- LSP
+  {
+    "neovim/nvim-lspconfig",
+    dependencies = {
+      "williamboman/mason-lspconfig.nvim",
+      "saghen/blink.cmp",
+    },
+    config = function()
+      local capabilities = require("blink.cmp").get_lsp_capabilities()
+
+      vim.lsp.config('*', { capabilities = capabilities })
+
+      vim.lsp.enable({
+        "bashls",
+        "pyright",
+{{- if lookPath "R" }}
+        "r_language_server",
+{{- end }}
+        "clangd",
+        "perlnavigator",
+        "awk_ls",
+        "jsonls",
+        "yamlls",
+      })
+    end,
+  },
+
+  -- Completion
+  {
+    "saghen/blink.cmp",
+    version = "*",
+    opts = {
+      keymap = { preset = "default" },
+      sources = {
+        default = { "lsp", "path", "buffer" },
+      },
+    },
+  },
+
+}, {
+  lockfile = lockfile,
+})
+

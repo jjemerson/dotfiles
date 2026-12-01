@@ -1,0 +1,440 @@
+#!/usr/bin/env bash
+# dotfiles: keep this machine in sync with the dotfiles repo.
+# Managed by chezmoi: edit home/dot_local/bin/executable_dotfiles.tmpl in the repo.
+# Settings are baked in from home/.chezmoidata/settings.yaml when chezmoi applies.
+# Must run on bash 3.2 (stock macOS), so no associative arrays.
+set -uo pipefail
+
+REPO={{ .chezmoi.workingTree | quote }}
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+OS={{ .chezmoi.os | quote }}
+PIXI_HOME="${PIXI_HOME:-$HOME/.pixi}"
+PIXI="$PIXI_HOME/bin/pixi"
+export PATH="$HOME/.local/bin:$PIXI_HOME/bin:$PATH"
+
+TOOLS=({{ range $name, $spec := .tools }} {{ printf "%s=%s" $name $spec | quote }}{{ end }} )
+NERD_FONT={{ .features.nerd_font }}
+NVIM_PLUGINS={{ .features.neovim_plugins }}
+GUI={{ .gui }}
+CONDA_INSTALL={{ .conda.install }}
+CONDA_DIR={{ .conda.prefix | replace "~" .chezmoi.homeDir | quote }}
+BREW_FORMULAS=({{ range .macos.homebrew_formulas }} {{ . | quote }}{{ end }} )
+BREW_CASKS=({{ range .macos.homebrew_casks }} {{ . | quote }}{{ end }} )
+ITERM2_PROFILE={{ .macos.iterm2_profile }}
+ITERM2_PROFILE_DEFAULT={{ .macos.iterm2_profile_default }}
+ITERM2_GUID="dotfiles-profile-0001"
+
+# Per-environment overrides from settings.yaml (conda.envs).
+env_override() {  # env_override <env> <key>
+  case "$1:$2" in
+{{- range $env, $opts := .conda.envs }}
+{{- range $key, $val := $opts }}
+    {{ printf "%s:%s" $env $key | quote }}) echo {{ if kindIs "slice" $val }}{{ join " " $val | quote }}{{ else }}{{ $val | quote }}{{ end }} ;;
+{{- end }}
+{{- end }}
+    *) ;;
+  esac
+}
+
+# Theme colors for the iTerm2 profile (from home/.chezmoidata/palettes.yaml).
+{{- $p := index .palettes .theme.flavor }}
+PAL_BASE={{ $p.base | quote }}; PAL_TEXT={{ $p.text | quote }}; PAL_ROSEWATER={{ $p.rosewater | quote }}
+PAL_SURFACE1={{ $p.surface1 | quote }}; PAL_SURFACE2={{ $p.surface2 | quote }}
+PAL_SUBTEXT0={{ $p.subtext0 | quote }}; PAL_SUBTEXT1={{ $p.subtext1 | quote }}
+PAL_RED={{ $p.red | quote }}; PAL_GREEN={{ $p.green | quote }}; PAL_YELLOW={{ $p.yellow | quote }}
+PAL_BLUE={{ $p.blue | quote }}; PAL_PINK={{ $p.pink | quote }}; PAL_TEAL={{ $p.teal | quote }}
+
+# ---------------------------------------------------------------------------
+# helpers
+
+if [ -t 1 ]; then B=$'\033[1m'; BLUE=$'\033[34m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RED=$'\033[31m'; R=$'\033[0m'
+else B=; BLUE=; GREEN=; YELLOW=; RED=; R=; fi
+log()  { printf '%s==>%s %s\n' "$B$BLUE" "$R" "$*"; }
+ok()   { printf '  %s✓%s %s\n' "$GREEN" "$R" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YELLOW" "$R" "$*"; }
+err()  { printf '  %s✗%s %s\n' "$RED" "$R" "$*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+download() {  # download <url> <file>
+  if have curl; then curl -fsSL --retry 3 -o "$2" "$1"
+  elif have wget; then wget -q -O "$2" "$1"
+  else err "need curl or wget to download $1"; return 1; fi
+}
+
+checksum() { cksum < "$1" | awk '{print $1 "-" $2}'; }
+
+conda_subdir() {
+  case "$OS-$(uname -m)" in
+    darwin-arm64) echo osx-arm64 ;; darwin-x86_64) echo osx-64 ;;
+    linux-x86_64) echo linux-64 ;;  linux-aarch64|linux-arm64) echo linux-aarch64 ;;
+    *) echo unknown ;;
+  esac
+}
+
+brew_usable() {  # Homebrew installed and writable by this user
+  have brew && [ -w "$(brew --prefix)/bin" ]
+}
+
+conda_bin() {  # prefer mamba, fall back to conda
+  if [ -x "$CONDA_DIR/bin/mamba" ]; then echo "$CONDA_DIR/bin/mamba"
+  elif [ -x "$CONDA_DIR/bin/conda" ]; then echo "$CONDA_DIR/bin/conda"
+  else return 1; fi
+}
+
+env_create() {  # env_create <name> <file> [subdir]: create, optionally for another platform
+  if [ -n "${3:-}" ]; then
+    CONDA_SUBDIR="$3" "$CB" env create -y -n "$1" -f "$2" >"$STATE/conda.log" 2>&1 || { tail -15 "$STATE/conda.log" >&2; return 1; }
+    "$CONDA_DIR/bin/conda" config --file "$CONDA_DIR/envs/$1/.condarc" --set subdir "$3"
+  else
+    "$CB" env create -y -n "$1" -f "$2" >"$STATE/conda.log" 2>&1 || { tail -15 "$STATE/conda.log" >&2; return 1; }
+  fi
+}
+
+env_files() {  # tracked environment files, one per line
+  local f
+  for f in "$REPO"/envs/*.yml "$REPO"/envs/*.yaml; do [ -f "$f" ] && echo "$f"; done
+}
+
+env_applies() {  # env_applies <env>: is it meant for this platform?
+  local plats; plats="$(env_override "$1" platforms)"
+  [ -z "$plats" ] && return 0
+  case " $plats " in *" $(conda_subdir) "*) return 0 ;; esac
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# sync steps (also run automatically by chezmoi when the relevant settings change)
+
+sync_tools() {
+  log "Command-line tools (pixi)"
+  if [ ! -x "$PIXI" ]; then err "pixi not found at $PIXI; run install.sh from the repo"; return 1; fi
+  mkdir -p "$STATE"; local prev="$STATE/pixi-tools" next; next="$(mktemp)"
+  touch "$prev"
+  local t name spec old arg rc=0
+  for t in "${TOOLS[@]}"; do
+    name="${t%%=*}"; spec="${t#*=}"
+    old="$(awk -v n="$name" '$1 == n { print $2 }' "$prev")"
+    if [ -d "$PIXI_HOME/envs/$name" ] && [ "$old" = "$spec" ]; then
+      ok "$name"
+    else
+      arg="$name"; [ "$spec" != "*" ] && arg="$name=$spec"
+      if "$PIXI" global install "$arg" >/dev/null 2>&1 || "$PIXI" global install "$arg"; then
+        ok "$name installed ($spec)"
+      else
+        err "$name failed to install"; rc=1; continue
+      fi
+    fi
+    echo "$name $spec" >> "$next"
+  done
+  # Uninstall tools that were installed by this setup but removed from settings.
+  while read -r name spec; do
+    [ -z "$name" ] && continue
+    if ! awk -v n="$name" '$1 == n { f = 1 } END { exit !f }' "$next"; then
+      if "$PIXI" global uninstall "$name" >/dev/null 2>&1; then ok "$name uninstalled (removed from settings)"; fi
+    fi
+  done < "$prev"
+  mv "$next" "$prev"
+  return $rc
+}
+
+sync_brew() {
+  [ "$OS" = darwin ] || return 0
+  log "Homebrew (macOS apps and fonts)"
+  if ! brew_usable; then
+    if have brew; then warn "Homebrew is installed but not writable by $(id -un); skipping."
+    else warn "Homebrew not installed; skipping. (Install from https://brew.sh on Macs you administer.)"; fi
+    warn "Not installed: ${BREW_FORMULAS[*]} ${BREW_CASKS[*]}"
+    return 0
+  fi
+  local f c
+  for f in "${BREW_FORMULAS[@]}"; do
+    if brew list --formula "$f" >/dev/null 2>&1; then ok "$f"
+    else brew install "$f" && ok "$f installed"; fi
+  done
+  for c in "${BREW_CASKS[@]}"; do
+    [ "$NERD_FONT" = true ] || case "$c" in font-*) continue ;; esac
+    if brew list --cask "$c" >/dev/null 2>&1; then ok "$c"
+    elif [ "$c" = iterm2 ] && [ -d /Applications/iTerm.app ]; then ok "iTerm2 (installed outside Homebrew)"
+    else brew install --cask "$c" && ok "$c installed"; fi
+  done
+  # Login shell: needs admin rights, so only explain how.
+  local bbash; bbash="$(brew --prefix)/bin/bash"
+  if [ -x "$bbash" ] && [ "${SHELL:-}" != "$bbash" ]; then
+    warn "Your login shell is ${SHELL:-unknown}. To switch to Homebrew bash 5:"
+    warn "  grep -qx $bbash /etc/shells || echo $bbash | sudo tee -a /etc/shells; chsh -s $bbash"
+  fi
+}
+
+sync_iterm2() {
+  [ "$OS" = darwin ] && [ "$ITERM2_PROFILE" = true ] || return 0
+  log "iTerm2 profile"
+  local dir="$HOME/Library/Application Support/iTerm2/DynamicProfiles"
+  mkdir -p "$dir"
+  color() {  # color <hex>: iTerm2 color dictionary
+    local h="${1#\#}"
+    printf '{"Red Component": %s, "Green Component": %s, "Blue Component": %s, "Color Space": "sRGB"}' \
+      "$(awk -v v=$((16#${h:0:2})) 'BEGIN{printf "%.4f", v/255}')" \
+      "$(awk -v v=$((16#${h:2:2})) 'BEGIN{printf "%.4f", v/255}')" \
+      "$(awk -v v=$((16#${h:4:2})) 'BEGIN{printf "%.4f", v/255}')"
+  }
+  cat > "$dir/dotfiles.json" <<JSON
+{
+  "Profiles": [{
+    "Name": "Dotfiles",
+    "Guid": "$ITERM2_GUID",
+    "Normal Font": "JetBrainsMonoNFM-Regular 12",
+    "Use Non-ASCII Font": false,
+    "Background Color": $(color "$PAL_BASE"),
+    "Foreground Color": $(color "$PAL_TEXT"),
+    "Bold Color": $(color "$PAL_TEXT"),
+    "Cursor Color": $(color "$PAL_ROSEWATER"),
+    "Cursor Text Color": $(color "$PAL_BASE"),
+    "Selection Color": $(color "$PAL_SURFACE2"),
+    "Selected Text Color": $(color "$PAL_TEXT"),
+    "Ansi 0 Color": $(color "$PAL_SURFACE1"),
+    "Ansi 1 Color": $(color "$PAL_RED"),
+    "Ansi 2 Color": $(color "$PAL_GREEN"),
+    "Ansi 3 Color": $(color "$PAL_YELLOW"),
+    "Ansi 4 Color": $(color "$PAL_BLUE"),
+    "Ansi 5 Color": $(color "$PAL_PINK"),
+    "Ansi 6 Color": $(color "$PAL_TEAL"),
+    "Ansi 7 Color": $(color "$PAL_SUBTEXT1"),
+    "Ansi 8 Color": $(color "$PAL_SURFACE2"),
+    "Ansi 9 Color": $(color "$PAL_RED"),
+    "Ansi 10 Color": $(color "$PAL_GREEN"),
+    "Ansi 11 Color": $(color "$PAL_YELLOW"),
+    "Ansi 12 Color": $(color "$PAL_BLUE"),
+    "Ansi 13 Color": $(color "$PAL_PINK"),
+    "Ansi 14 Color": $(color "$PAL_TEAL"),
+    "Ansi 15 Color": $(color "$PAL_SUBTEXT0")
+  }]
+}
+JSON
+  ok "\"Dotfiles\" profile written (iTerm2 > Settings > Profiles)"
+  if [ "$ITERM2_PROFILE_DEFAULT" = true ]; then
+    defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$ITERM2_GUID"
+    ok "set as default profile (takes effect when iTerm2 restarts)"
+  fi
+}
+
+sync_conda() {
+  [ "$CONDA_INSTALL" = true ] || return 0
+  log "Miniforge (conda + mamba)"
+  if [ -x "$CONDA_DIR/bin/conda" ]; then ok "installed at $CONDA_DIR"; return 0; fi
+  local os arch installer
+  case "$OS" in darwin) os=MacOSX ;; linux) os=Linux ;; *) err "unsupported OS $OS"; return 1 ;; esac
+  arch="$(uname -m)"; [ "$os-$arch" = Linux-arm64 ] && arch=aarch64
+  local tmp; tmp="$(mktemp -d)"; installer="$tmp/Miniforge3.sh"   # the installer insists on a .sh name
+  download "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$os-$arch.sh" "$installer" || { rm -rf "$tmp"; return 1; }
+  bash "$installer" -b -p "$CONDA_DIR" >/dev/null || { err "Miniforge installer failed"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+  # These add conda's own block to your bash startup file (outside the dotfiles block).
+  "$CONDA_DIR/bin/conda" init bash >/dev/null
+  [ -x "$CONDA_DIR/bin/mamba" ] && "$CONDA_DIR/bin/mamba" shell init -s bash -r "$CONDA_DIR" >/dev/null 2>&1
+  ok "installed at $CONDA_DIR (open a new shell to use conda/mamba)"
+}
+
+sync_envs() {  # create missing environments; update ones whose file changed
+  local files; files="$(env_files)"
+  [ -n "$files" ] || return 0
+  log "Conda environments"
+  CB="$(conda_bin)" || { warn "conda not installed; skipping environments"; return 0; }
+  mkdir -p "$STATE/envs"
+  local f name sum old sub rc=0
+  while read -r f; do
+    name="$(basename "$f")"; name="${name%.*}"
+    env_applies "$name" || { ok "$name (not for $(conda_subdir); skipped)"; continue; }
+    sum="$(checksum "$f")"; old="$(cat "$STATE/envs/$name" 2>/dev/null || true)"
+    if [ ! -d "$CONDA_DIR/envs/$name" ]; then
+      sub=""; [ "$(conda_subdir)" = osx-arm64 ] && sub="$(env_override "$name" osx_arm64_subdir)"
+      if env_create "$name" "$f" "$sub"; then
+        echo "$sum" > "$STATE/envs/$name"; ok "$name created"
+      else err "$name could not be created"; rc=1; fi
+    elif [ "$sum" != "$old" ]; then
+      if "$CB" env update -y -n "$name" -f "$f" >"$STATE/conda.log" 2>&1; then echo "$sum" > "$STATE/envs/$name"; ok "$name updated to match its file"
+      else tail -15 "$STATE/conda.log" >&2; err "$name could not be updated"; rc=1; fi
+    else
+      ok "$name"
+    fi
+  done <<< "$files"
+  return $rc
+}
+
+upgrade_envs() {  # rebuild each tracked environment from its file: newest versions within its pins
+  local files; files="$(env_files)"
+  [ -n "$files" ] || { log "No tracked conda environments (envs/*.yml)"; return 0; }
+  log "Upgrading conda environments (rebuilt from their files)"
+  CB="$(conda_bin)" || { warn "conda not installed"; return 0; }
+  local f name tmp sub rc=0
+  while read -r f; do
+    name="$(basename "$f")"; name="${name%.*}"
+    env_applies "$name" || continue
+    tmp="${name}__dotfiles_new"
+    sub=""; [ "$(conda_subdir)" = osx-arm64 ] && sub="$(env_override "$name" osx_arm64_subdir)"
+    "$CB" env remove -y -n "$tmp" >/dev/null 2>&1
+    # Build the new copy first; the old environment is only replaced if that succeeds.
+    if env_create "$tmp" "$f" "$sub"; then
+      "$CONDA_DIR/bin/conda" env remove -y -q -n "$name" >/dev/null 2>&1
+      "$CONDA_DIR/bin/conda" rename -n "$tmp" "$name" >/dev/null && {
+        checksum "$f" > "$STATE/envs/$name"; ok "$name upgraded"; } || { err "$name: rename failed (new copy is $tmp)"; rc=1; }
+    else
+      err "$name: rebuild failed; old environment left untouched"; rc=1
+    fi
+  done <<< "$files"
+  return $rc
+}
+
+sync_font() {
+  [ "$OS" = linux ] && [ "$NERD_FONT" = true ] && [ "$GUI" = true ] || return 0
+  log "Nerd Font"
+  local dir="$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
+  if ls "$dir"/*NerdFontMono-*.ttf >/dev/null 2>&1; then ok "JetBrainsMono Nerd Font Mono"; return 0; fi
+  have tar && have xz || { warn "need tar and xz to install the font; skipping"; return 0; }
+  local tmp; tmp="$(mktemp -d)"
+  if download "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz" "$tmp/f.tar.xz" \
+     && tar -xJf "$tmp/f.tar.xz" -C "$tmp"; then
+    mkdir -p "$dir" && mv "$tmp"/*NerdFontMono-*.ttf "$dir"/
+    have fc-cache && fc-cache -f "$dir" >/dev/null 2>&1
+    ok "JetBrainsMono Nerd Font Mono installed (select it in your terminal's settings)"
+  else
+    err "font download failed"
+  fi
+  rm -rf "$tmp"
+}
+
+sync_bat() {
+  have bat || return 0
+  bat cache --build >/dev/null 2>&1 && ok "bat theme cache rebuilt"
+}
+
+sync_nvim() {  # install plugins at the versions pinned in the repo's lazy-lock.json
+  [ "$NVIM_PLUGINS" = true ] && have nvim || return 0
+  log "Neovim plugins"
+  if nvim --headless "+Lazy! restore" +qa >/dev/null 2>&1; then ok "plugins match lazy-lock.json"
+  else warn "plugin install had problems; open nvim and run :Lazy"; fi
+}
+
+sync_all() {
+  local rc=0
+  sync_tools || rc=1; sync_brew; sync_iterm2; sync_conda || rc=1; sync_envs || rc=1
+  sync_font; sync_bat; sync_nvim
+  return $rc
+}
+
+# ---------------------------------------------------------------------------
+# commands
+
+cmd_update() {
+  local envs=false a
+  for a in "$@"; do case "$a" in --envs) envs=true ;; *) err "unknown option $a"; return 2 ;; esac; done
+  log "Dotfiles repo and configs"
+  if ! have chezmoi; then
+    warn "chezmoi not found; run install.sh"
+  elif git -C "$REPO" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
+    chezmoi update --no-tty || warn "pulling the repo failed (conflicting local changes in $REPO?)"
+  else
+    warn "repo has no remote branch to pull from yet; applying the local copy"
+    chezmoi apply --no-tty
+  fi
+  sync_tools
+  log "Updating command-line tools"
+  "$PIXI" global update && ok "pixi tools up to date"
+  if [ "$OS" = darwin ] && brew_usable; then
+    log "Homebrew"; brew update >/dev/null && brew upgrade && ok "Homebrew up to date"
+  fi
+  if [ "$CONDA_INSTALL" = true ] && cb="$(conda_bin)"; then
+    log "conda/mamba (base)"; "$cb" update -y -q -n base conda mamba >/dev/null && ok "conda/mamba up to date"
+  fi
+  sync_envs
+  [ "$envs" = true ] && upgrade_envs
+  if [ "$NVIM_PLUGINS" = true ] && have nvim; then
+    log "Neovim plugins"
+    nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && ok "plugins updated"
+    if ! git -C "$REPO" diff --quiet -- home/dot_config/nvim/lazy-lock.json 2>/dev/null; then
+      warn "lazy-lock.json changed in $REPO; commit it so other machines get the same plugin versions"
+    fi
+  fi
+  sync_bat
+  mkdir -p "$STATE" && touch "$STATE/last-update"
+  log "Done"
+}
+
+cmd_check() {
+  local problems=0
+  log "Prerequisites"
+  for c in git bash tar; do have "$c" && ok "$c" || { err "$c missing"; problems=1; }; done
+  { have curl || have wget; } && ok "curl/wget" || { err "need curl or wget"; problems=1; }
+  { have cc || have gcc || have clang; } && ok "C compiler" || warn "no C compiler (Neovim Treesitter parsers need one)"
+
+  log "Command-line tools (pixi)"
+  if [ -x "$PIXI" ]; then
+    local t name
+    for t in "${TOOLS[@]}"; do
+      name="${t%%=*}"
+      [ -d "$PIXI_HOME/envs/$name" ] && ok "$name" || { err "$name not installed (run: dotfiles sync tools)"; problems=1; }
+    done
+  else err "pixi missing (run install.sh)"; problems=1; fi
+
+  if [ "$OS" = darwin ]; then
+    log "Homebrew"
+    if brew_usable; then
+      local n; n="$(brew outdated --quiet 2>/dev/null | wc -l | tr -d ' ')"
+      [ "$n" = 0 ] && ok "nothing outdated" || warn "$n outdated package(s) (dotfiles update)"
+    else warn "not usable by $(id -un)"; fi
+  fi
+
+  if [ "$CONDA_INSTALL" = true ]; then
+    log "Conda"
+    if conda_bin >/dev/null; then
+      ok "Miniforge at $CONDA_DIR"
+      local f env sum
+      while read -r f; do
+        [ -z "$f" ] && continue
+        env="$(basename "$f")"; env="${env%.*}"
+        env_applies "$env" || continue
+        if [ ! -d "$CONDA_DIR/envs/$env" ]; then warn "$env: not created yet"; problems=1
+        elif [ "$(checksum "$f")" != "$(cat "$STATE/envs/$env" 2>/dev/null)" ]; then warn "$env: file changed since last sync"; problems=1
+        else ok "$env"; fi
+      done <<< "$(env_files)"
+    else err "Miniforge not installed at $CONDA_DIR"; problems=1; fi
+  fi
+
+  log "Configs"
+  if have chezmoi; then
+    local st; st="$(chezmoi status 2>/dev/null)"
+    [ -z "$st" ] && ok "all configs applied" || { warn "pending config changes (chezmoi diff / chezmoi apply):"; printf '%s\n' "$st" | sed 's/^/      /'; problems=1; }
+  fi
+  if [ -f "$STATE/last-update" ]; then
+    ok "last update: $(date -r "$STATE/last-update" '+%Y-%m-%d' 2>/dev/null || stat -c %y "$STATE/last-update" | cut -d' ' -f1)"
+  else warn "never updated (dotfiles update)"; fi
+  return $problems
+}
+
+usage() {
+  cat <<EOF
+Usage: dotfiles <command>
+
+  update [--envs]   Pull the repo, apply configs, update tools, Homebrew, conda/mamba
+                    and Neovim plugins. --envs also rebuilds tracked conda
+                    environments with the newest versions their files allow.
+  check             Report what's missing, outdated or not yet applied. Changes nothing.
+  sync [step]       Bring one part in line with settings (normally run by chezmoi):
+                    tools | brew | iterm2 | conda | envs | font | bat | nvim | all
+  edit              Open the repo's settings file in \$EDITOR.
+
+Repo: $REPO
+EOF
+}
+
+case "${1:-help}" in
+  update) shift; cmd_update "$@" ;;
+  check)  cmd_check ;;
+  sync)
+    case "${2:-all}" in
+      tools|brew|iterm2|conda|envs|font|bat|nvim|all) "sync_${2:-all}" ;;
+      *) usage; exit 2 ;;
+    esac ;;
+  edit) "${EDITOR:-vi}" "$REPO/home/.chezmoidata/settings.yaml" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 2 ;;
+esac

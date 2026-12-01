@@ -1,0 +1,4 @@
+#!/bin/sh
+# Re-runs when this text changes, i.e. when the settings below change.
+# bat: {{ include "dot_config/bat/config.tmpl" | sha256sum }} {{ .theme.flavor }}
+"$HOME/.local/bin/dotfiles" sync bat

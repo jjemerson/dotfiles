@@ -1,0 +1,18 @@
+# Managed by chezmoi: edit home/dot_gitconfig.tmpl in the dotfiles repo.
+# Name and email come from the first-run questions (stored per machine).
+[user]
+	name = {{ .name }}
+	email = {{ .email }}
+[init]
+	defaultBranch = main
+{{- if eq .chezmoi.os "darwin" }}
+[credential]
+	helper = osxkeychain
+{{- end }}
+# Use the GitHub CLI's login for github.com (run `gh auth login` once per machine).
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper =
+	helper = !gh auth git-credential

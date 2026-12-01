@@ -1,0 +1,4 @@
+#!/bin/sh
+# Re-runs when this text changes, i.e. when the settings below change.
+# {{ if eq .chezmoi.os "darwin" }}brew: {{ .macos | toJson }} font: {{ .features.nerd_font }}{{ end }}
+{{ if eq .chezmoi.os "darwin" }}"$HOME/.local/bin/dotfiles" sync brew; "$HOME/.local/bin/dotfiles" sync iterm2{{ end }}

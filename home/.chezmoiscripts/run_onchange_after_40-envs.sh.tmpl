@@ -1,0 +1,4 @@
+#!/bin/sh
+# Re-runs when this text changes, i.e. when the settings below change.
+# envs: {{ .conda.envs | toJson }}{{ range glob (joinPath .chezmoi.workingTree "envs/*.y*ml") }} {{ include . | sha256sum }}{{ end }}
+"$HOME/.local/bin/dotfiles" sync envs

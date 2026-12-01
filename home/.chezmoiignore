@@ -1,0 +1,9 @@
+# Files in home/ that should not be installed on some machines.
+{{ if ne .chezmoi.os "darwin" }}
+Library
+{{ end }}
+{{ if not .conda.install }}
+.condarc
+{{ end }}
+# lazy.nvim reads and updates the lockfile in place in the repo (see init.lua).
+.config/nvim/lazy-lock.json

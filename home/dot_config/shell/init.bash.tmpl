@@ -1,0 +1,24 @@
+# Entry point, sourced from the dotfiles block in ~/.bashrc.
+# Managed by chezmoi: edit home/dot_config/shell/init.bash.tmpl.
+
+# Environment: every shell, including non-interactive ones (e.g. `ssh host cmd`).
+. "$HOME/.config/shell/env.sh"
+
+# Machine-specific additions (not managed by the repo).
+[ -f "$HOME/.config/shell/local.sh" ] && . "$HOME/.config/shell/local.sh"
+
+# Interactive setup: once per shell.
+case $- in *i*) ;; *) return 0 ;; esac
+[ -n "${_DOTFILES_INTERACTIVE:-}" ] && return 0
+_DOTFILES_INTERACTIVE=1
+
+. "$HOME/.config/shell/bash.sh"
+
+{{ if gt (int .features.update_reminder_days) 0 -}}
+# Reminder only; reads a local timestamp, no network.
+_stamp="$HOME/.local/state/dotfiles/last-update"
+if [ ! -f "$_stamp" ] || [ -n "$(find "$_stamp" -mtime +{{ .features.update_reminder_days }} 2>/dev/null)" ]; then
+  echo "dotfiles: no update in over {{ .features.update_reminder_days }} days. Run: dotfiles update"
+fi
+unset _stamp
+{{- end }}

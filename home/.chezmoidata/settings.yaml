@@ -1,0 +1,58 @@
+# Main settings for the dotfiles setup. Edit this file, then run `chezmoi apply`
+# (or `dotfiles update`) to apply the change on this machine.
+#
+# Per-machine overrides go in ~/.config/dotfiles/local.yaml on that machine,
+# never in this repo, then run `chezmoi init` to pick them up. Same keys as here,
+# e.g. for a cluster with a small home quota:
+#
+#   conda:
+#     prefix: /pub/me/miniforge3
+
+theme:
+  flavor: mocha               # Catppuccin flavor: latte | frappe | macchiato | mocha
+
+editor: nvim
+
+features:
+  starship_prompt: true       # powerline prompt (dot_config/starship.toml.tmpl)
+  vi_mode: true               # vi keybindings on the command line
+  bat_pager: true             # less runs files through bat (headers, line numbers, colors)
+  fzf: true                   # Ctrl-R history, Ctrl-T files (with bat preview), Alt-C cd
+  neovim_plugins: true        # install Neovim plugins on apply
+  nerd_font: true             # install JetBrainsMono Nerd Font (macOS via Homebrew; Linux if gui)
+  update_reminder_days: 30    # nag when `dotfiles update` hasn't run in this many days; 0 = off
+
+# Command-line tools, installed by pixi from conda-forge into ~/.pixi/bin.
+# Value is a conda version spec: "*" = latest, or pin e.g. "0.26.*".
+# Removing a line here uninstalls that tool on the next apply.
+tools:
+  bat: "*"
+  fzf: "*"
+  starship: "*"
+  nvim: "*"
+  less: "*"
+  nodejs: "*"                 # several Neovim language servers need node/npm
+  gh: "*"
+  tmux: "*"
+  htop: "*"
+  rsync: "*"
+  tree-sitter-cli: "*"        # needed by nvim-treesitter to build parsers
+
+conda:
+  install: true               # install Miniforge (conda + mamba) if missing
+  prefix: ~/miniforge3
+  auto_activate_base: true
+  channels: [bioconda, conda-forge, defaults]
+  # Environments: drop standard conda files into envs/<name>.yml at the repo root.
+  # Optional per-environment overrides:
+  #   envs:
+  #     some_env:  { platforms: [linux-64, osx-64] }   # only create on these platforms
+  #     other_env: { osx_arm64_subdir: osx-64 }        # Intel builds on Apple Silicon (Rosetta)
+  envs: {}
+
+macos:
+  # Installed only if Homebrew is present and writable by you.
+  homebrew_formulas: [bash]                     # Homebrew bash 5, for use as login shell
+  homebrew_casks: [iterm2, font-jetbrains-mono-nerd-font]
+  iterm2_profile: true            # add a "Dotfiles" iTerm2 profile (Nerd Font + theme colors)
+  iterm2_profile_default: false   # also make it iTerm2's default profile

@@ -1,0 +1,2 @@
+set number          " Show the absolute line number for the current line
+set relativenumber  " Show relative distances for all other lines

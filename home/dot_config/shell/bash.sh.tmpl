@@ -1,0 +1,25 @@
+# Interactive bash setup. Managed by chezmoi: edit home/dot_config/shell/bash.sh.tmpl.
+
+{{ if .features.vi_mode -}}
+# Vi keybindings on the command line; Ctrl-L still clears the screen.
+set -o vi
+bind -m vi-insert '\C-l:clear-screen'
+bind -m vi-command '\C-l:clear-screen'
+{{- end }}
+
+{{ if .features.fzf -}}
+# fzf: Ctrl-R history, Ctrl-T files (bat preview), Alt-C cd.
+if command -v fzf >/dev/null 2>&1; then
+  export FZF_CTRL_T_OPTS="
+    --preview '[ -d {} ] && ls {{ if eq .chezmoi.os "darwin" }}-G{{ else }}--color=always{{ end }} {} || bat --color=always --line-range :200 {}'
+    --preview-window=right:60%"
+  eval "$(fzf --bash)"
+fi
+{{- end }}
+
+{{ if .features.starship_prompt -}}
+# Prompt (config: ~/.config/starship.toml).
+if command -v starship >/dev/null 2>&1; then
+  eval "$(starship init bash)"
+fi
+{{- end }}

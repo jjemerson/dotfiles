@@ -1,0 +1,17 @@
+{{- /* Per-machine answers, asked once on first `chezmoi init` and stored only in
+       ~/.config/chezmoi/chezmoi.yaml on this machine (never committed). */ -}}
+{{- $name := promptStringOnce . "name" "Git user name" -}}
+{{- $email := promptStringOnce . "email" "Git email" -}}
+{{- $guiDefault := or (eq .chezmoi.os "darwin") (ne (env "DISPLAY") "") (ne (env "WAYLAND_DISPLAY") "") -}}
+{{- $gui := promptBoolOnce . "gui" "Graphical desktop (installs fonts)" $guiDefault -}}
+sourceDir: {{ .chezmoi.workingTree | quote }}
+
+data:
+  name: {{ $name | quote }}
+  email: {{ $email | quote }}
+  gui: {{ $gui }}
+{{- /* Optional per-machine overrides of settings.yaml, e.g. a different conda prefix. */}}
+{{- $local := joinPath .chezmoi.homeDir ".config/dotfiles/local.yaml" }}
+{{- if stat $local }}
+{{ include $local | indent 2 }}
+{{- end }}

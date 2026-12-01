@@ -1,0 +1,8 @@
+# Managed by chezmoi: edit `conda:` in home/.chezmoidata/settings.yaml.
+channels:
+{{- range .conda.channels }}
+  - {{ . }}
+{{- end }}
+auto_activate_base: {{ .conda.auto_activate_base }}
+# The starship prompt shows the active environment; don't let conda edit PS1.
+changeps1: false

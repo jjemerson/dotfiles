@@ -1,0 +1,4 @@
+#!/bin/sh
+# Re-runs when this text changes, i.e. when the settings below change.
+# nvim: {{ include "dot_config/nvim/lazy-lock.json" | sha256sum }} {{ .features.neovim_plugins }}
+"$HOME/.local/bin/dotfiles" sync nvim

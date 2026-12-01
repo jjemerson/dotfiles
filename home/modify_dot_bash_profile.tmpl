@@ -1,0 +1,4 @@
+#!/bin/sh
+{{ template "marker-block.sh" . }}
+marker_block top '# Login shells read only this file; load ~/.bashrc so login and other shells match.
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"'
