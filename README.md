@@ -12,7 +12,7 @@ My terminal setup for macOS and Linux, rebuildable on any machine with **git, cu
 ## Install
 
 ```bash
-git clone https://github.com/<you>/dotfiles ~/repos/dotfiles
+git clone https://github.com/jjemerson/dotfiles ~/repos/dotfiles
 ~/repos/dotfiles/install.sh            # or: install.sh --check  to preview only
 ```
 
