@@ -37,6 +37,7 @@ tools:
   htop: "*"
   rsync: "*"
   tree-sitter-cli: "*"        # needed by nvim-treesitter to build parsers
+  btop: "*"
 
 conda:
   install: true               # install Miniforge (conda + mamba) if missing
